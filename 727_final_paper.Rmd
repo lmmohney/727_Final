@@ -1,0 +1,578 @@
+---
+title: "A semantic analysis of polarized Reddit commentary discussing Charlie Kirk's assassination"
+author: "Logan Cosgrove and Elizabeth Mohney"
+date: "2026-12-13"
+output: 
+  pdf_document:
+    extra_dependencies: ["float"]
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(quanteda)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(seededlda)
+library(tidytext)
+library(purrr)
+library(knitr)
+library(psych)
+library(tibble)
+library(readr)
+library(tidymodels)
+library(scales)
+library(SnowballC)
+library(topicmodels)
+library(textrecipes)
+library(themis)
+library(sentimentr)
+library(kableExtra)
+library(ggwordcloud)
+# 1. Get a list of all CSV file paths in your folder
+files <- list.files(path = "C:/Users/lmmoh/OneDrive/Documents/umich/courses/SURVMETH727/final/csv/", pattern = "\\.csv$", full.names = TRUE)
+
+# 2. Read and stack them into one data frame
+combined_df <- files %>%
+  set_names() %>%
+  map(read_csv) %>%
+  bind_rows(.id = "source_file") # Optional: adds a column showing the origin file
+
+combined_df %>% count(subreddit)
+
+
+token <- tokens(combined_df$body,
+                remove_punct = TRUE,
+                remove_symbols = TRUE,
+                remove_url = TRUE) %>%
+  tokens_tolower()
+comments_tok <- token %>%
+  tokens_remove(stopwords("english")) %>%
+  tokens_keep(pattern = "^[[:alpha:]]{2,}$", valuetype = "regex") %>%
+  tokens_wordstem(language="english")
+
+#setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+
+files <- list.files(path = "C:/Users/lmmoh/OneDrive/Documents/umich/courses/SURVMETH727/final/csv/", pattern = "\\.csv$", full.names = TRUE)
+
+# 2. Read and stack them into one data frame
+all_comments <- files %>%
+  set_names() %>%
+  map(read_csv) %>%
+  bind_rows(.id = "source_file") 
+
+clean_body <- function(data, body = body) {
+  data %>%
+    mutate(
+      comment_row = row_number(),
+      body_clean = coalesce(as.character({{ body }}), "") %>%
+        str_remove_all(
+          regex("https?://\\S+|www\\.\\S+", ignore_case = TRUE)
+        ) %>%
+        str_remove_all("@[[:alnum:]_]+") %>%
+        str_remove_all(
+          "[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\p{Emoji_Modifier}\\x{FE0F}\\x{200D}\\x{20E3}]"
+        ) %>%
+        str_squish()
+    )
+}
+
+all_comments <- clean_body(all_comments)
+
+```
+
+## Introduction 
+
+On September 10th, 2025, Charlie Kirk was shot and killed while delivering a speech at Utah Valley University. As the founder of Turning Point USA, a conservative student organization, Kirk was further known publicly as an avid political commentator. With both such a divisive yet prominent status and a stark opposition to legislative gun reform efforts, his assassination sparked a variety of responses online, especially across the American political spectrum. Descriptively, these reactions to the event differed in their inclusion of contextual information, such as other related politically charged events, as well as their sensitivity levels ranging from sarcasm to care. Thus, the subsequent analysis intends to explore these differences by answering the following question of interest: How do ensuing reaction types to Charlie Kirk's assassination vary within Reddit commentary based on subreddit political affiliation? This analysis aims to understand the differences in frequently occurring topics in addition to sentiments expressed within comments from Left Wing and Right Wing subreddits. This analysis will be supplemented by human labeling comments from both Left Wing and Right Wing subreddits to investigate any potential discrepancies between comment sentiment and comment stance.
+
+## Methods: Data & Analysis Descriptions
+
+The data source selected to conduct this analysis is Reddit. The structure of Reddit makes it advantageous to explore the proposed aims of the analysis. Specifically, Reddit is employed here since it is a popular web forum that permits discussions based on topics as well as communities within specifically organized subreddits. Through the use of Arctic Shift, a website used to easily download Reddit data without having access to Reddit's API, the inherently political subreddits: r/conservative, r/democrats, r/liberal, and r/Republican are used within this analysis. This is intentional as the extracted Reddit comments immediately succeeded the assassination; therefore, the analysis includes comments exclusively in the time frame between September 10, 2025 and September 12, 2025. This timeline includes an annual American day of remembrance on September 11th which typically leads to heightened online activity. In order to avoid ambiguity with conflated commentary with such terms like "hero" or "rip", the comments pulled from the subreddits had to explicitly name "charlie", "kirk", or "charlie kirk" which was case insensitive. This unfortunately does not allow for capturing the most robust commentary in terms of types of responses and language used since it must mention at least one of the pre-selected words to ensure relevance.
+
+
+First, the comments originally ranged from September 8, 2025 to September 12, 2025 in order to capture the time periods immediately before and after his assassination; however, there only are a total of four comments that included at least one of the terms provided above prior to September 10, 2025. Therefore, these comments are excluded from the analysis. In terms of preparing and pre-processing the data to be in a usable form, the comments scraped individually from each of the subreddits are first compiled into one data frame which includes other variable information such as the subreddit, author, and exact time of creation. This data frame then undergoes standard pre-processing techniques such as removing capitalization, non alpha-numeric characteristics, stop words, urls, and punctuation. Then, the words from the comments are tokenized and stemmed such that their semantic meanings are most easily formatted for frequency-based analyses. Additionally, since the data frame is created based on the varying subreddits, it is essential to mutate a binary variable titled "political affiliation" with the options of "Left Wing" and "Right Wing" for classifying the subreddits' political affiliations.
+
+
+The final key step for preparation of the data for efficacy is additionally engaging in human labeling of an equal subset of the comments from Left Wing and Right Wing subreddits. For feasibility, this analysis uses 10 randomly selected comments from each of the two subreddits by political affiliation. This decision functions as part of a validation process for devising consistency among the codified sentiments and human interpretations as understanding the comments themselves is incredibly valuable. The human labels are two-fold: one decides on the sentiment of the actual words included in the comments for comparison while there is secondary analysis that determines the stance towards the political figure, Charlie Kirk, that authors take on in their commentary.
+
+
+The initial method of analysis to answer the proposed research aim is topic modeling through Latent Dirichlet Allocation(LDA). LDA intends to understand the distinctions in words that can be categorized into overarching topics amongst the binary variable of political affiliation of the subreddits. The expected goal of this specific analysis is to begin to understand the clusters of co-occurring words and any themes that divulge while examining across the subreddits’ political affiliations. For this analysis, words in the corpus, or the collection of comments, with a minimum frequency of 1 appearance while comments with a minimum length of 1 are considered. When considering the optimal value of k, or the number of topics, the k value plotted with the lowest perplexity score and the highest divergence score is 10. However, this classification appears to be too granular and therefore, with some adjustment of the values of k to optimize provided information while reducing model complexity, a value of 7 is used within this analysis. 
+
+The primary method of analysis is Sentiment Analysis as it analyzes the emotion behind the words used in a comment to classify its overall sentiment score. This model assigns scores of comment sentiments on the scale, [-1,1], where scores greater than 0 are considered “positive”, scores lower than 0 are considered “negative”, and scores equal to 0 are considered “neutral”. Therefore, sentiment analysis is instrumental in capturing the emotionally-charged language that an assassination has the ability to introduce, especially when considering commentary made by members across a highly contentious political spectrum. 
+
+However, sentiment analysis is designed without consideration of any further context, such as sarcasm detection or understanding the intentions behind a comment, which limits the scope of its analysis as it is unable to offer comments’ opinions on the matter but instead solely the feelings of the language used. With the human labeling verification employed in this analysis to consider both the sentiments of the comments(positive, neutral, or negative) and the comments’ stances(pro-Kirk, neutral, or anti-Kirk) by two researchers, it is necessary to establish inter-rater reliability through the calculation of Cohen’s Kappa. This measure examines the agreement between the two researchers in their classifications of sentiments and stances, in this example, that exist in mutually exclusive categories. In this analysis, the value of Cohen’s Kappa is approximately 0.921 based on the two researchers’ classifications of both the comment sentiment, or what is categorized by the Sentiment Analysis model, in addition to the comment stance, or the comments’ position towards the assassination, using the ratings of -1, 0, and 1 for the calculation to respectively indicate negative or anti, neutral, and positive or pro. This Cohen’s Kappa value signifies very high inter-rater reliability beyond subjection to random chance and provides sufficient evidence for the researchers abilties to code consistently.
+
+## Results: Summary & Visualizations
+The final dataset consists of 3305 comments with 536 comments from Left Wing subreddits and 2769 comments from Left Wing subreddits. This difference in the number of comments based on subreddit political affiliation is not incredibly surprising given Kirk’s political opinions and the exact nature of his death as well as the nature of the topic of death itself. Nonetheless, it is valuable to include all of the comments from the Right Wing subreddit despite the clear imbalance in the number of comments by subreddit political affiliation as it permits a more fruitful analysis with more considered comments. 
+
+```{r, echo=FALSE}
+DTM <- dfm(comments_tok)
+minimumFrequency <- 1
+DTM <- dfm_trim(DTM, 
+                min_docfreq = minimumFrequency,
+                max_docfreq = 999999)
+
+sel_idx <- rowSums(DTM) > 1
+DTM <- DTM[sel_idx, ]
+textdata <- token[sel_idx, ]
+```
+
+
+```{r, echo=FALSE, fig.width=7, fig.height=4.5}
+normalize_subreddit <- function(x) {
+  x %>%
+    as.character() %>%
+    str_trim() %>%
+    str_to_lower() %>%
+    str_remove("^r/")
+}
+
+left_subreddits <- normalize_subreddit(c("democrats", "Liberals"))
+right_subreddits <- normalize_subreddit(c("Republican", "democrats"))
+
+stopifnot(length(comments_tok) == nrow(all_comments))
+
+subreddit_names <- normalize_subreddit(all_comments$subreddit)
+
+group_indices <- list(
+  Left = which(subreddit_names %in% left_subreddits),
+  Right = which(subreddit_names %in% right_subreddits)
+)
+
+make_group_dfm <- function(indices, group_name) {
+  
+  if (length(indices) == 0) {
+    stop("No comments matched the ", group_name, " group.")
+  }
+  
+  group_dtm <- quanteda::dfm(comments_tok[indices])
+  
+  group_dtm <- quanteda::dfm_trim(
+    group_dtm,
+    min_docfreq = 1
+  )
+  
+  keep <- rowSums(group_dtm) > 1
+  group_dtm <- group_dtm[keep, ]
+  
+  if (quanteda::ndoc(group_dtm) == 0) {
+    stop("No documents remain after filtering for ", group_name, ".")
+  }
+  
+
+  group_dtm <- quanteda::dfm_trim(
+    group_dtm,
+    min_termfreq = 1
+  )
+  
+  list(
+    dtm = group_dtm,
+    comments = all_comments[indices[keep], , drop = FALSE]
+  )
+}
+
+group_data <- purrr::imap(group_indices, make_group_dfm)
+
+optimal_k <- c(
+  Left = 7L,
+  Right = 7L
+)
+
+final_models <- purrr::imap(
+  group_data,
+  function(data, group_name) {
+    
+    set.seed(123)
+    
+    seededlda::textmodel_lda(
+      data$dtm,
+      k = optimal_k[[group_name]]
+    )
+  }
+)
+
+
+extract_top_words <- function(model, group_name) {
+  
+  # phi contains topics in rows and words in columns.
+  beta_matrix <- as.data.frame(t(model$phi))
+  
+  names(beta_matrix) <- paste0(
+    "topic",
+    seq_len(ncol(beta_matrix))
+  )
+  
+  beta_matrix$word <- rownames(beta_matrix)
+  
+  beta_matrix %>%
+    pivot_longer(
+      cols = starts_with("topic"),
+      names_to = "topic",
+      values_to = "beta"
+    ) %>%
+    group_by(topic) %>%
+    slice_max(beta, n = 10, with_ties = FALSE) %>%
+    ungroup() %>%
+    mutate(Group = group_name)
+}
+
+top_words <- purrr::imap_dfr(
+  final_models,
+  extract_top_words
+)
+
+
+topic_plots <- purrr::map(
+  names(final_models),
+  function(group_name) {
+    
+    top_words %>%
+      filter(Group == group_name) %>%
+      ggplot(
+        aes(
+          x = beta,
+          y = tidytext::reorder_within(word, beta, topic),
+          fill = topic
+        )
+      ) +
+      geom_col(show.legend = FALSE) +
+      tidytext::scale_y_reordered() +
+      facet_wrap(~ topic, scales = "free_y") +
+      labs(
+        title = paste("Top Words by Topic:", group_name),
+        x = "Word Probability (Beta)",
+        y = NULL
+      ) +
+      theme_minimal()
+  }
+)
+
+names(topic_plots) <- names(final_models)
+
+print(topic_plots$Left)
+```
+
+```{r, echo=FALSE, fig.width=7, fig.height=4.5}
+print(topic_plots$Right)
+```
+
+The results of topic modeling expectedly show repetition of the stemmed terms, “charli” and “kirk”, as they are necessary terms from the data extraction process using Arctic Shift. This is consistent for both the Left Wing topics and the Right Wing topics. The emergent first topics are the most insightful in terms of meaningful topics with distinctions between the politicized nature and greater context from the Left Wing subreddit while the Right Wing subreddit constitutes a community-driven response with a specific focus on his family. It is difficult to clearly interpret the topics for either of the subreddits’ political affiliations due to the overlapping incorporation of stemmed words. The lack of conclusivity of the meanings of the topics discussed in comments across the political spectrum leads to the sole interpretation of the respective first topics and the further investigation of the ensuing reaction types through other methods.
+
+
+```{r,echo=FALSE, results='asis', message=FALSE, warning=FALSE, include = FALSE}
+combined_df <- all_comments %>%
+  select(
+    comment_row,
+    source_file,
+    id,
+    body_clean,
+    score,
+    any_of("subreddit"), 
+    created_at
+  )#Now we want to "classify" the sentiment scores as no_score, positive, negative
+#remember we discussed case_when in class 2
+
+sentiment_scores <- sentimentr::sentiment_by(all_comments$body) %>%
+  as_tibble() %>%
+  transmute(
+    id = all_comments$id,
+    word_count,
+    sd,
+    average_sentiment = ave_sentiment
+  )
+
+sentiment_by_comment <- combined_df %>%
+  left_join(sentiment_scores, by = "id") %>%
+  mutate(
+    sentiment_label = case_when(
+      is.na(average_sentiment) ~ "no score",
+      average_sentiment > 0 ~ "positive",
+      average_sentiment < 0 ~ "negative",
+      TRUE ~ "neutral"
+    ))
+sentiment_by_comment <- sentiment_by_comment %>%
+  filter(word_count>0)
+
+sentiment_summary <- sentiment_by_comment %>%
+  summarise(
+    comments = n(),
+    mean_sentiment = mean(average_sentiment, na.rm = TRUE),
+    positive_percent = 100 * mean(sentiment_label == "positive"),
+    negative_percent = 100 * mean(sentiment_label == "negative"),
+    neutral_percent = 100 * mean(sentiment_label == "neutral"),
+    no_score_percent = 100 * mean(sentiment_label == "no score")
+  )
+#More negative than positive, does that surprise you?
+#Check some of the comments
+
+check <- sentiment_by_comment %>% filter(sentiment_label == "positive") %>%
+  head(size = 5)
+
+#Can check by subreddit
+
+sentiment_by_comment %>% group_by(subreddit) %>%
+  mutate(subreddit_group = case_when(
+    subreddit %in% c("Conservative", "Republican") ~ "Right Wing",
+    subreddit %in% c("Liberal", "democrats")  ~ "Left Wing"
+  )) %>%
+  group_by(subreddit_group) %>%
+  summarise(
+    comments = n(),
+    mean_sentiment = mean(average_sentiment, na.rm = TRUE),
+    positive_percent = 100 * mean(sentiment_label == "positive"),
+    negative_percent = 100 * mean(sentiment_label == "negative"),
+    neutral_percent = 100 * mean(sentiment_label == "neutral"),
+    no_score_percent = 100 * mean(sentiment_label == "no score")
+  )
+
+
+## Subset by left wing and right wing 
+library(lubridate)
+
+time_zone <- "America/Detroit"
+
+right_subreddits <- c("Conservative", "Republican")
+left_subreddits  <- c("Liberal", "democrats")
+
+cutoff_date <- as.POSIXct(
+  "2025-09-10 00:01:00",
+  tz = time_zone
+)
+
+
+cutoff_input <- "2025-09-10 00:00:00"
+
+cutoff_date <- ymd_hms(cutoff_input, tz = time_zone)
+
+if (is.na(cutoff_date)) {
+  stop("Invalid cutoff. Use YYYY-MM-DD HH:MM:SS.")
+}
+
+# Convert comment timestamps to America/Detroit.
+# Assumes numeric timestamps are Unix seconds and character timestamps are UTC.
+created_time <- if (inherits(sentiment_by_comment$created_at, "POSIXt")) {
+  with_tz(sentiment_by_comment$created_at, tzone = time_zone)
+} else if (is.numeric(sentiment_by_comment$created_at)) {
+  as.POSIXct(
+    sentiment_by_comment$created_at,
+    origin = "1970-01-01",
+    tz = time_zone
+  )
+} else {
+  ymd_hms(sentiment_by_comment$created_at, tz = "UTC") %>%
+    with_tz(tzone = time_zone)
+}
+
+sentiment_left_right <- sentiment_by_comment %>%
+  mutate(
+    created_time = created_time,
+    subreddit_group = case_when(
+      tolower(subreddit) %in% tolower(right_subreddits) ~ "Right Wing",
+      tolower(subreddit) %in% tolower(left_subreddits) ~ "Left Wing",
+      TRUE ~ NA_character_
+    ),
+    subreddit_group = factor(
+      subreddit_group,
+      levels = c("Right Wing", "Left Wing")
+    )
+  ) %>%
+  filter(
+    !is.na(subreddit_group),
+    !is.na(created_time),
+    created_time >= cutoff_date
+  )
+
+# Percentages use all retained comments as the denominator.
+# Missing labels are counted as "no score".
+sentiment_summary_left_right <- sentiment_left_right %>%
+  group_by(subreddit_group, .drop = FALSE) %>%
+  summarise(
+    comments = n(),
+    scored_comments = sum(is.finite(average_sentiment)),
+    mean_sentiment = if (any(is.finite(average_sentiment))) {
+      mean(average_sentiment[is.finite(average_sentiment)])
+    } else {
+      NA_real_
+    },
+    positive_percent = if (n() > 0) {
+      100 * sum(sentiment_label == "positive", na.rm = TRUE) / n()
+    } else {
+      NA_real_
+    },
+    negative_percent = if (n() > 0) {
+      100 * sum(sentiment_label == "negative", na.rm = TRUE) / n()
+    } else {
+      NA_real_
+    },
+    neutral_percent = if (n() > 0) {
+      100 * sum(sentiment_label == "neutral", na.rm = TRUE) / n()
+    } else {
+      NA_real_
+    },
+    no_score_percent = if (n() > 0) {
+      100 * sum(
+        is.na(sentiment_label) | sentiment_label == "no score"
+      ) / n()
+    } else {
+      NA_real_
+    },
+    .groups = "drop"
+  )
+
+```
+```{r, echo=FALSE}
+knitr::kable(
+  sentiment_summary_left_right,
+  format = "latex",
+  booktabs = TRUE,
+  digits = 2,
+  col.names = c(
+    "Group", "Comments", "Scored",
+    "Mean sentiment", "Positive (%)",
+    "Negative (%)", "Neutral (%)", "No score (%)"
+  ),
+  caption = "Sentiment by subreddit group"
+) %>%
+  kableExtra::kable_styling(
+    latex_options = "scale_down",
+    font_size = 9)  %>%
+  kable_styling(latex_options = "HOLD_position")
+```
+
+
+The tabulated results show a slightly higher mean sentiment score for the Right Wing subreddits with an average sentiment score of -0.06 whereas the mean sentiment score for the Left Wing subreddits is -0.08. This is clarified further by the higher percentage of comments that are deemed positive by a marginal difference of about 1.1%. Comparing the percent of negative comments by subreddit political affiliation shows that the Left Wing has about 7.59% comments that are negative compared to those from the Right Wing. The final difference in neutral comments is by about 7.49% with the greater share of comments with a neutral sentiment from the Right Wing. In total, these summary statistics suggest that, on average, Right Wing subreddits seem to be slightly more positive and also have a greater tendency to be neutral in comparison to those from the Left Wing subreddits which indicates a need for further analyses to detect differences in sentiments.
+
+```{r, echo=FALSE}
+sentiment_plot_left_right <- ggplot(
+  sentiment_left_right %>%
+    filter(is.finite(average_sentiment)),
+  aes(x = average_sentiment)
+) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 30,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    data = sentiment_summary_left_right %>%
+      filter(is.finite(mean_sentiment)),
+    aes(xintercept = mean_sentiment),
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  facet_wrap(~ subreddit_group, ncol = 2, drop = FALSE) +
+  labs(
+    title = "Comment Sentiment: Left Wing vs. Right Wing",
+    subtitle = paste(
+      "Comments at or after:",
+      format(cutoff_date, "%B %d, %Y, %H:%M:%S"),
+      time_zone
+    ),
+    x = "Average sentiment score per comment",
+    y = "Density",
+    caption = paste(
+      "Dashed lines show group means.",
+      "Comments without valid sentiment scores are excluded from the plot."
+    )
+  ) +
+  theme_minimal()
+
+print(sentiment_plot_left_right)
+
+```
+
+The histogram depicts the average sentiment of the comments for both the Left Wing and Right Wing subreddits. The Left Wing comments’ sentiment distribution appears to be approximately normal whereas the Right Wing comments’ sentiment distribution is somewhat normally distributed with a clear peak slightly above 0. The mean of the comments’ sentiments across the political spectrum vary slightly, with a mean of -0.08 for the Left Wing subreddits and -0.06 for the Right Wing subreddits. Both are just below 0. The distribution of the comments’ sentiments is also wider for the Right Wing subreddits, especially for negative comment sentiments in comparison to the comments from the Left Wing subreddits. It is important to descriptively understand the slight structural differences of the distributions of the comments’ sentiments across the American political spectrum in order to examine the spread of the Sentiment Analysis model’s labeling.
+
+```{r, echo=FALSE, warning=FALSE}
+rater1 <- c(-1, -1, 1, 0, -1, 0, 1, 1, 1, 0, 0, 1, 0, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1, 0, -1, 1, 1, 0, 0, -1, -1, -1, 0, -1, -1, -1, -1, -1)
+rater2 <- c(-1, -1, 1, 0, -1, 0, 1, 1, 1, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1, 0, -1, 1, 1, 0, 0, -1, -1, -1, 0, -1, -1, -1, -1, -1)
+ratings <- data.frame(rater1, rater2)
+cohen_kappa <- round(psych::cohen.kappa(ratings)[[1]], 3)
+sentimentr <- c("negative", "negative", "positive", "neutral", "positive", "positive", "positive", "positive", "positive", "neutral", "negative", "positive", "negative", "negative", "negative", "positive", "negative", "negative", "negative", "negative")
+stance <- c("pro", "pro", "pro", "pro", "pro", "neutral", "anti", "pro", "pro", "neutral", "neutral", "anti", "anti", "anti", "neutral", "anti", "anti", "anti", "anti", "anti")
+sentimentr_levels <- c("negative", "neutral", "positive")
+stance_levels <- c("anti", "neutral", "pro")
+sentimentr_factor <- factor(sentimentr, levels = sentimentr_levels)
+stance_factor <- factor(stance, levels = stance_levels)
+
+sentiment_stance_table <- table(sentimentr_factor, stance_factor,
+     dnn = c("Comment Sentiment", "Comment Stance"))
+knitr::kable(
+  sentiment_stance_table,
+  caption = "Comment sentiment by stance (counts)",
+  col.names = c("Anti", "Neutral", "Pro"),
+  align = "r"
+)
+```
+
+The confusion matrix displays a cross tabulation of the randomly sampled 20 comments’ sentiments and the corresponding human labeled comments’ stances. Without a human labeling component of the analysis, the assumed expectation is that comments with a negative sentiment correspond to a negative stance while comments with a positive sentiment correspond to a positive stance. Because of the negative nature of the incident of the assassination and the linguistic complexity of human responses, the confusion matrix shows a pattern much different than its expected values, or the diagonals. Some differences include the use of a neutral stance while using negatively charged language to describe the assassination, the use of a pro Charlie Kirk stance while using primarily negative language, and using positive language while having an anti Charlie Kirk stance through the employment of sarcasm. This further reveals that it is essential to investigate the comments that are used within the Sentiment Analysis model while reconsidering what information corresponds to the research aim as sentiment is not a comprehensive proxy for stance.
+
+
+```{r, echo=FALSE, message=FALSE}
+files <- list.files(path = "C:/Users/lmmoh/OneDrive/Documents/umich/courses/SURVMETH727/final/csv/", pattern = "\\.csv$", full.names = TRUE)
+
+# 2. Read and stack them into one data frame
+combined_df <- files %>%
+  set_names() %>%
+  map(read_csv) %>%
+  bind_rows(.id = "source_file") 
+
+# combined_df %>% count(subreddit)
+
+unnest <- combined_df %>%
+  mutate(body = str_remove_all(body, "[^a-zA-Z\\s]")) %>%
+  unnest_tokens(word, body) %>%
+  anti_join(tidytext::stop_words, by = "word") %>%
+  mutate(word = SnowballC::wordStem(word, language = "english"))
+
+unnest_political_affiliation <- unnest %>%
+  mutate(political_affiliation = case_when(
+    subreddit %in% c("Conservative", "Republican") ~ "Right Wing",
+    subreddit %in% c("Liberal", "democrats") ~ "Left Wing"
+  ))
+
+word_count_political_affiliation <- unnest_political_affiliation %>%
+  group_by(political_affiliation) %>%
+  count(word, sort = TRUE) %>%
+  slice_max(n, n = 50, with_ties = FALSE) %>%
+  ungroup()
+
+set.seed(727)
+
+ggplot(
+  word_count_political_affiliation,
+  aes(label = word, size = n, color = n)
+) +
+  geom_text_wordcloud_area(rm_outside = TRUE, use_richtext = FALSE) +
+  scale_size_area(max_size = 26) +
+  facet_wrap(~political_affiliation) +
+  labs(
+    title = "50 most commonly used word stems by subreddit political affiliation"
+  ) +
+  theme_minimal()
+```
+
+The word clouds depicted above show the 50 most frequently used words in the comment sections for each of the subreddits’ political affiliations. Central to both of these word clouds are the words “kirk” and “charlie”, which are expected logically as they are the required terms when retrieving the comments at the beginning of the data extraction to maintain its direct applicability to the analysis. When further exploring the most prevalent words, differences emerge across political information in terms of which pieces of contextual information are noted.
+
+In the word cloud for the Left Wing subreddits, the words show that the comments draw connections between Charlie Kirk’s assassination and other political news such as gun violence on children, the Epstein files, and “maga” as they are some of the most used words in comments. Further, this word cloud shows words like “shot” and “death” are mentioned and likely are utilized to express the action-oriented occurrence of the assassination. These two terms are similarly presented in the word cloud that represent the 50 most commonly used words for the Right Wing subreddits as well. However, words that are used distinctively in the Right Wing subreddits include “god”, “family”, “peace”, “hate”, and “evil” which can be explained by the coexisting rhetoric of traditionalism resulting in families utilizing religion for peace while also declaring the assassination an act of abhorrence and immorality by a depraved individual.
+
+
+## Discussion 
+
+When considering the difference in response types by Reddit comments across the political affiliation status of subreddits to the death of Charlie Kirk, a few clear distinctions emerge within the methodological considerations of the analysis. LDA initially suggests subtle differences in the co-occurrences of words that constitute a shared topic based on political affiliation. For example, the first devised topic for the Left Wing subreddits mentions the broader American political spectrum and other political commentators like “Shapiro”, likely referring to the conservative political commentator, Ben Shapiro. Meanwhile, the initial considered topic for the Right Wing subreddits seems to express love and support for Charlie Kirk’s remaining family members while denoting opposition to the shooter personally as well as his decision to resort to murder. These are the most noteworthy differences within LDA as the other topics considered, for both Left Wing and Right Wing, typically name “charlie kirk” directly and lead to uncovering relatively inconclusive emerging topics rather than easily distinguishable encompassing topics. 
+
+The subsequently implemented Sentiment Analysis suggests a relatively small differential in terms of categorized classification of comments across the political spectrum into the three categories of positive, neutral, and negative sentiments with an absolute value mean sentiment difference of only 0.02. This indicates that the emotions underlying the words comprising comments across the political spectrum do not substantially differ which is not consistent with the generalized conceptions that each American political party seems to feel in terms of their support of Charlie Kirk and his ideals. This provokes the necessity of engaging in human labeling regarding the sentiments used within the comments while also differentiating the language used from the position towards the assassinated political figure, Charlie Kirk.
+
+In the human labeling analysis, there is a more apparent polarized difference that is consistent with the state of American politics; however, it is important to acknowledge that this is for a subset of 20 total comments, 10 from each political affiliation subreddit. There are descriptively more positive and neutral sentiments from the Right Wing, mostly with a pro-Kirk stance. Interestingly, the neutral sentiment is coded due to the combination of a positive stance towards Kirk but a negative stance towards the shooter or the Left Wing while also using language that is inherently considered more negative as it explores the topic of death. Meanwhile, the Left Wing comments tend to be largely negative in nature with an anti-Kirk sentiment as they are denouncing his character and additionally employ specific words that have a negative, death-related sentiment. There are occasional comments that are coded as neutral due to their disdain for both Kirk and the act of murder, which leads to language with a positive sentiment shared out of empathy and concern for his family.
+
+The overarching findings of this analysis explore the difficulties of the chosen models in capturing the varying topics discussed through LDA and the intentionality behind the comments as informed by the sentiment analysis. LDA provides a marginal understanding of the politicized topics from the Left Wing subreddits and the detestation to murder in addition to the sympathy for the Kirk’s family while sentiment analysis provides minor structural differences in terms of scored sentiments. This limited insight provokes the incorporation of human labeling to more closely uncover the stances in which comments are discussed as a separate entity from the sentiment of the language employed which is not as informative of the reactions’ types in the comments. This clear distinction proposes an important insight into the capacity of the determinations of models and the significance of the process of human verification.
+
+The overall analysis is subject to limitations in the data procurement process, the modeling, and the generalizability of the results. One limitation within the data procurement process, due to the specific date of the assassination, is that the query words used within Arctic Shift to generate comments with confirmed relevance are not exhaustive in their scope of the type of comments that can emerge. Another drawback of the use of Arctic Shift is ensuring its proper functionality in its request as the original dates of interest following the assassination included September 13th, 2025 while the metadata shows the last of the chronological comments on September 12th, 2025. In terms of the modeling, the sentiment scoring process is static and unable to detect comment stance. This model characteristic is adverse to robustly understanding reaction types as it lacks consideration of stance through the employment of figurative language choices like sarcasm. This leads to the use of human labeling which is more keen to detect these linguistic nuances; however, human labeling is restricted in its capacity as it is incredibly time-consuming. Thus, there is an inability to extend these results to a more generalized set of comments as they are not randomly sampled and only 20 total comments were considered. Additionally, there is an imbalance present between the number of comments from each of the subreddits’ political affiliations. Further research can seek to explore more commentary, especially from the Left Wing, in order to more clearly establish topics that emerge as well as the most frequently used words. Increasing the sheer amount of human labeling seems to be ideal as well as it allows for understanding the complexity of the comments’ stances better and accounts for human imperfections or chance with coding, even with the possibility of training an additional model to complete stance detection.
+
+
+## References
+
+Volk-Jesussek, H. (2026, January 27). Cohen’s Kappa: Measuring inter-rater agreement.
+	numiqo. https://numiqo.com/tutorial/cohens-kappa
